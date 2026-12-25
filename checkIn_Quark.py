@@ -91,6 +91,12 @@ def parse_account(entry: str, index: int) -> dict[str, str]:
         for key, value in extract_params(account["url"]).items():
             account.setdefault(key, value)
 
+    # 网页登录态模式：直接用浏览器 Cookie 调用移动端 growth 接口，
+    # 无需 App 抓包 URL 中的 kps/sign/vcode。与原有格式完全兼容。
+    if account.get("cookie"):
+        account.setdefault("user", f"账号{index}")
+        return account
+
     missing = [key for key in REQUIRED_PARAMS if not account.get(key)]
     if missing:
         raise ConfigError(
@@ -122,6 +128,14 @@ class Quark:
     ) -> None:
         self.account = account
         self.session = session or requests.Session()
+        if account.get("cookie"):
+            self.session.headers.update({
+                "Cookie": account["cookie"],
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Referer": "https://pan.quark.cn/",
+                "Origin": "https://pan.quark.cn",
+            })
         self.timeout = timeout
 
     @staticmethod
@@ -135,11 +149,10 @@ class Quark:
         return f"{size:.2f} {units[unit_index]}"
 
     def _params(self) -> dict[str, str]:
-        return {
-            "pr": "ucpro",
-            "fr": "android",
-            **{key: self.account[key] for key in REQUIRED_PARAMS},
-        }
+        base = {"pr": "ucpro", "fr": "android"}
+        if self.account.get("cookie"):
+            return base
+        return {**base, **{key: self.account[key] for key in REQUIRED_PARAMS}}
 
     def _request(self, method: str, url: str, **kwargs) -> dict:
         stage = "查询签到状态" if method == "GET" else "提交签到"

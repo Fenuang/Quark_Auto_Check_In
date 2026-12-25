@@ -91,8 +91,15 @@ def parse_account(entry: str, index: int) -> dict[str, str]:
         for key, value in extract_params(account["url"]).items():
             account.setdefault(key, value)
 
-    # 网页登录态模式：直接用浏览器 Cookie 调用移动端 growth 接口，
+    # 网页登录态模式：直接用浏览器 Cookie 调用 growth 接口，
     # 无需 App 抓包 URL 中的 kps/sign/vcode。与原有格式完全兼容。
+    # Cookie 串本身含分号，故用 base64 形式传入，避免与字段分隔符冲突。
+    if account.get("cookie_b64"):
+        import base64 as _b64
+        try:
+            account["cookie"] = _b64.b64decode(account["cookie_b64"]).decode("utf-8")
+        except Exception as exc:
+            raise ConfigError(f"第 {index} 个账号 cookie_b64 解码失败：{exc}")
     if account.get("cookie"):
         account.setdefault("user", f"账号{index}")
         return account
@@ -131,6 +138,7 @@ class Quark:
         if account.get("cookie"):
             self.session.headers.update({
                 "Cookie": account["cookie"],
+                "content-type": "application/json",
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                               "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 "Referer": "https://pan.quark.cn/",
@@ -149,9 +157,10 @@ class Quark:
         return f"{size:.2f} {units[unit_index]}"
 
     def _params(self) -> dict[str, str]:
-        base = {"pr": "ucpro", "fr": "android"}
         if self.account.get("cookie"):
-            return base
+            # 青龙口径：网页 Cookie 走 PC 分支，无需移动端 kps/sign/vcode 签名
+            return {"pr": "ucpro", "fr": "pc", "uc_param_str": ""}
+        base = {"pr": "ucpro", "fr": "android"}
         return {**base, **{key: self.account[key] for key in REQUIRED_PARAMS}}
 
     def _request(self, method: str, url: str, **kwargs) -> dict:
@@ -203,10 +212,16 @@ class Quark:
     def do_sign(self) -> str:
         growth_info = self.get_growth_info()
         cap_sign = growth_info.get("cap_sign")
-        if not isinstance(cap_sign, dict):
-            raise QuarkAPIError("成长信息中缺少 cap_sign 字段")
-
         user = self.account["user"]
+        if not isinstance(cap_sign, dict):
+            # 部分账号（网页 Cookie 模式）growth/info 返回空 data，
+            # 改为直接发起幂等签到，由服务端返回 sign_daily_reward 判定结果。
+            try:
+                reward = self.get_growth_sign()
+            except QuarkAPIError as exc:
+                raise QuarkAPIError(f"成长信息为空且签到失败：{exc}") from exc
+            print("ℹ️ growth/info 无 cap_sign，已按幂等签到结果判定")
+            return f"✅ 签到成功 +{self.convert_bytes(reward)}（服务端幂等判定）"
         vip_label = "88VIP" if growth_info.get("88VIP") else "普通用户"
         total_capacity = growth_info.get("total_capacity", 0)
         composition = growth_info.get("cap_composition") or {}

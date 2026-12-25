@@ -219,6 +219,12 @@ class Quark:
             try:
                 reward = self.get_growth_sign()
             except QuarkAPIError as exc:
+                # 服务端 code=0 且 data 为空：账号未开通 / 已被风控取消成长活动资格，
+                # 属账号侧状态，并非凭据或网络故障。降级为跳过，避免每日失败告警；
+                # 恢复资格后仍可用完整抓包 URL（kps/sign/vcode）正常签到。
+                if "code=0" in str(exc):
+                    return ("⚠️ 账号无成长活动资格（growth/info 与 growth/sign 均返回空 data），"
+                            "跳过本次；需 App 端恢复活动资格后重新配置完整抓包 URL")
                 raise QuarkAPIError(f"成长信息为空且签到失败：{exc}") from exc
             print("ℹ️ growth/info 无 cap_sign，已按幂等签到结果判定")
             return f"✅ 签到成功 +{self.convert_bytes(reward)}（服务端幂等判定）"
